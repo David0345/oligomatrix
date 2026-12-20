@@ -1,4 +1,5 @@
 //! Pairwise minimum-free-energy matrices. The Python adapter is optional.
+mod approximate;
 mod cuda;
 mod error;
 mod folding;

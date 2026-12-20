@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
+use crate::approximate::CpuApproximate;
 use crate::cuda::ApproximateFold;
 use crate::gpu::{GpuFold, MAX_BASES};
 use crate::params::Params;
@@ -109,41 +110,66 @@ impl ApproximateOptions {
     }
 }
 
-/// Computes approximate, ordered DNA MFE matrices on CUDA using the Mathews 2004 model.
+enum ApproximateBackend {
+    Cpu(CpuApproximate),
+    Cuda(ApproximateFold),
+}
+
+/// Computes approximate, ordered DNA MFE matrices using the Mathews 2004 model.
 pub struct ApproximateMatrixCalculator {
-    gpu: ApproximateFold,
+    backend: ApproximateBackend,
 }
 
 impl ApproximateMatrixCalculator {
-    /// Create a calculator at one of the reference temperatures (37, 60 or 65 °C).
+    /// Create a CUDA calculator at one of the reference temperatures (37, 60 or 65 °C).
     /// The recurrence uses min_loop_size=0 and allows up to six unpaired bases
     /// between successive inter-strand contacts, summed across both strands.
     pub fn new(temperature: f64) -> Result<Self, MatrixError> {
         Self::with_options(temperature, ApproximateOptions::default())
     }
 
-    /// Create a calculator using the supplied limits at 37, 60 or 65 °C.
+    /// Create a CUDA calculator using the supplied limits at 37, 60 or 65 °C.
     pub fn with_options(
         temperature: f64,
         options: ApproximateOptions,
     ) -> Result<Self, MatrixError> {
+        Self::with_backend(temperature, options, 0, Backend::Cuda)
+    }
+
+    /// Select CPU or CUDA. On CPU, zero threads means up to eight logical CPUs.
+    pub fn with_backend(
+        temperature: f64,
+        options: ApproximateOptions,
+        threads: usize,
+        backend: Backend,
+    ) -> Result<Self, MatrixError> {
         if ![37.0, 60.0, 65.0].contains(&temperature) {
             return Err(MatrixError::InvalidInput(
-                "Approximate CUDA folding supports temperatures of 37, 60 or 65 degrees Celsius",
+                "Approximate folding supports temperatures of 37, 60 or 65 degrees Celsius",
             ));
         }
         options.validate()?;
         let params = Params::shared(Model::Mathews2004, temperature)?;
-        Ok(Self {
-            gpu: ApproximateFold::new(&params, options)?,
-        })
+        let backend = match backend {
+            Backend::Cpu => ApproximateBackend::Cpu(CpuApproximate::new(params, options, threads)),
+            Backend::Cuda => ApproximateBackend::Cuda(ApproximateFold::new(&params, options)?),
+            Backend::Metal => {
+                return Err(MatrixError::InvalidInput(
+                    "Approximate folding requires backend='cpu' or 'cuda'",
+                ));
+            }
+        };
+        Ok(Self { backend })
     }
 
     /// Fold all ordered pairs in the supplied panel, including homodimers.
     /// Each strand must contain 1–60 uppercase A/C/G/T bases. A panel of N strands
     /// yields an N × N row-major matrix of energies in kcal/mol, in input order.
     pub fn matrix(&self, panel: &[String]) -> Result<EnergyMatrix, MatrixError> {
-        let values = self.gpu.fold(panel)?;
+        let values = match &self.backend {
+            ApproximateBackend::Cpu(cpu) => cpu.fold(panel)?,
+            ApproximateBackend::Cuda(gpu) => gpu.fold(panel)?,
+        };
         Ok(EnergyMatrix {
             shape: (panel.len(), panel.len()),
             values,
@@ -396,7 +422,7 @@ impl MatrixCalculator {
     }
 }
 
-fn validate_axis(sequences: &[String]) -> Result<usize, MatrixError> {
+pub(crate) fn validate_axis(sequences: &[String]) -> Result<usize, MatrixError> {
     let mut longest = 0;
     for sequence in sequences {
         if sequence.is_empty()

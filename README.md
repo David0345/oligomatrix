@@ -4,7 +4,17 @@ oligomatrix computes pairwise minimum free energy (MFE) matrices for DNA and RNA
 
 Each entry gives an energy in kcal/mol for one row strand and one column strand. The default, exact calculation reproduces ViennaRNA 2.8.0’s `mfe_dimer()` for two linear strands written with A, C, G and T and with `min_loop_size=0`. The calculation considers both a bound structure and two independently folded strands. Use `model="mathews2004"` for DNA. The default is the Turner 2004 RNA model.
 
-## Install from PyPI
+## Install this fork
+
+For the approximate CPU backend, use the code in this fork. Building from source needs Rust 1.88 or later and CPython 3.10 or later.
+
+```sh
+python -m pip install "git+https://github.com/David0345/oligomatrix.git@main"
+```
+
+With a local checkout, run `python -m pip install .` in the repository root.
+
+## Upstream PyPI package
 
 ```sh
 python -m pip install oligomatrix
@@ -61,23 +71,30 @@ You can also pass `backend="cuda"` to `EnergyCalculator`. Each CUDA block folds 
 
 CUDA supports a combined length of up to 128 nucleotides per pair. Use `backend="cpu"` for longer pairs. The Windows and Linux wheels include the compiled PTX kernel. CUDA requires an NVIDIA GPU with compute capability 7.5 or later and a driver that supports CUDA 12.9 or later. The library selects the first visible device. If CUDA initialization or execution fails, the Python call raises an exception.
 
-### Approximate DNA matrices on CUDA
+## Approximate DNA matrices on CPU or CUDA
 
 `ApproximateEnergyCalculator` computes a square matrix for an ordered panel of DNA strands. Each entry `[i, j]` is the approximate dimer MFE for that ordered pair, including self-pairs on the diagonal. It accepts strands of 1–60 bases at 37, 60 or 65 °C and uses the Mathews 2004 DNA parameters. Reuse the calculator to process multiple panels at the same temperature.
 
-```python
-from oligomatrix import ApproximateEnergyCalculator
+Select `backend="cpu"` explicitly. Both approximate Python entry points default to `backend="cuda"` for compatibility and raise an exception if CUDA is unavailable. Metal is available for exact calculations only.
 
-calc = ApproximateEnergyCalculator(temperature=65.0)
+```python
+from oligomatrix import ApproximateEnergyCalculator, approximate_energy_matrix
+
 oligos = ["GATACG", "TCGATG", "GCTAGATC"]
+calc = ApproximateEnergyCalculator(temperature=65.0, backend="cpu", threads=4)
 matrix = calc.matrix(oligos)  # shape (3, 3), numpy.float32, kcal/mol
+
+# For a single panel
+matrix = approximate_energy_matrix(oligos, temperature=65.0, backend="cpu")
 ```
 
-For a single panel, use `approximate_energy_matrix(oligos, temperature=65.0)`. Both Python entry points accept the same optional search limits. For example, this enables one side stem per transition at 37 °C:
+`threads` controls CPU execution only. The default `threads=0` uses up to eight available logical CPUs. Set `threads=1` for serial execution.
+
+Both entry points accept the same optional search limits. This example enables one side stem per transition at 37 °C.
 
 ```python
 calc = ApproximateEnergyCalculator(
-    temperature=37.0, max_branches=1, intra_gap=12, inter_gap=12, opposite_gap=0,
+    backend="cpu", temperature=37.0, max_branches=1, intra_gap=12, inter_gap=12, opposite_gap=0,
 )
 matrix = calc.matrix(oligos)
 ```
@@ -93,20 +110,22 @@ With `max_branches=2`, for example, the search considers zero, one, or two side 
 
 The 37 °C research configurations `u6_branch2`, `u12_branch0`, and `u16_branch2` each use **one** side stem. The number after `branch` in these historical names denotes `opposite_gap`. To reproduce them, set `max_branches=1`, set both `intra_gap` and `inter_gap` to 6, 12, or 16 respectively, and set `opposite_gap` to 2, 0, or 2 respectively. The 60 °C and 65 °C gap-4 configuration uses `max_branches=0, intra_gap=4, inter_gap=4`.
 
-Rust callers can use `ApproximateMatrixCalculator::new(65.0)?` with defaults, or pass options explicitly:
+In Rust, `ApproximateMatrixCalculator::new` and `::with_options` retain the CUDA default. Use `::with_backend` to select the CPU and specify a thread limit.
 
 ```rust
-use oligomatrix::{ApproximateMatrixCalculator, ApproximateOptions};
+use oligomatrix::{ApproximateMatrixCalculator, ApproximateOptions, Backend};
 
 let options = ApproximateOptions {
     max_branches: 1, intra_gap: 12, inter_gap: 12, ..Default::default()
 };
-let calculator = ApproximateMatrixCalculator::with_options(37.0, options)?;
+let calculator = ApproximateMatrixCalculator::with_backend(37.0, options, 4, Backend::Cpu)?;
 ```
 
-Across 10,000 panels at the three supported temperatures, all four million float32 energies from the default native CUDA implementation matched the corresponding research results bit for bit. On the 3,334 panels tested at 65 °C, its mean absolute error against the exact calculation was 0.117 kcal/mol and the 99th percentile of absolute error was 1.83 kcal/mol. To verify an installation against fixed reference outputs at all three temperatures, run `python scripts/check_approximate.py` on an NVIDIA GPU.
+Across 10,000 panels at the three supported temperatures, all four million float32 energies from the default native CUDA implementation matched the corresponding research results bit for bit. On the 3,334 panels tested at 65 °C, its mean absolute error against the exact calculation was 0.117 kcal/mol and the 99th percentile of absolute error was 1.83 kcal/mol.
 
-### CUDA benchmark against ViennaRNA
+To compare an installation with the recorded CUDA outputs at all three temperatures, run `python scripts/check_approximate.py --backend cpu` or `python scripts/check_approximate.py --backend cuda`. The verification script defaults to CPU.
+
+## Exact CUDA benchmark against ViennaRNA
 
 This benchmark used a 128 × 193 matrix with 24,704 distinct ordered pairs and strands of 16–36 nucleotides. The table shows median times over five runs with the Mathews 2004 DNA model at 37 °C. Each run started with an empty pair cache and ended when Python received the NumPy array.
 
@@ -167,6 +186,7 @@ Cargo builds the Rust library without Python bindings by default. Use `MatrixCal
 | --- | --- |
 | `src/params.rs`, `data/*.par` | Turner and Mathews parameter tables and temperature adjustment |
 | `src/folding.rs` | Dynamic programming for single-strand and two-strand folding |
+| `src/approximate.rs` | Approximate DNA folding on the CPU |
 | `src/gpu/` | Energy functions, diagonal folding recurrences and input packing shared by the GPU backends |
 | `src/cuda/`, `src/metal/` | NVIDIA and Apple GPU kernel launches and result transfer to Rust |
 | `src/matrix.rs`, `src/workers.rs` | Strand indexing, caching, matrix assembly and the CPU thread pool |
@@ -178,8 +198,10 @@ Use Rust 1.88 or later and standard CPython 3.10 or later. Run the Python comman
 
 ```sh
 cargo test --locked
+cargo test --locked --no-default-features
 python -m pip install "maturin>=1.16,<2" numpy
 maturin develop --release --locked
+python scripts/check_approximate.py --backend cpu
 python -m pip install ViennaRNA==2.8.0
 python scripts/check_matrix.py
 python scripts/check_matrix.py --stress

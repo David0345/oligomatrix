@@ -1,5 +1,6 @@
-"""Verify the CUDA restricted DP against matrices recorded from the research implementation."""
+"""Verify the CPU or CUDA restricted DP against the research CUDA implementation."""
 
+import argparse
 from hashlib import sha256, shake_256
 
 import numpy as np
@@ -40,7 +41,23 @@ def test_panel():
     return panel
 
 
-def check_multiple_branches():
+def check_reference(panel, expected, backend, **options):
+    # Compare both APIs independently with the recorded bytes. Exercise the
+    # serial and parallel paths on CPU and the default thread limit below.
+    calculator = ApproximateEnergyCalculator(backend=backend, threads=1 if backend == "cpu" else 0,
+                                             **options)
+    result = calculator.matrix(panel)
+    one_shot = approximate_energy_matrix(panel, backend=backend, threads=4 if backend == "cpu" else 0,
+                                         **options)
+    for api, matrix in (("calculator", result), ("one-shot", one_shot)):
+        assert matrix.shape == (20, 20) and matrix.dtype == np.float32
+        actual = sha256(matrix.astype("<f4", copy=False).tobytes()).hexdigest()
+        if actual != expected:
+            raise AssertionError(f"{backend} {api} {options}: expected {expected}, got {actual}")
+    return calculator, result
+
+
+def check_multiple_branches(backend):
     # Two reproducible random pairs for which additional side stems change
     # the optimum. The last column also agrees with the exact reference.
     cases = [(0, 7, 10, [-14.8, -14.9, -14.9, -14.9]),
@@ -52,7 +69,7 @@ def check_multiple_branches():
             raw = shake_256(f"branch-check-{seed}-{strand}".encode("ascii")).digest(60)
             panel.append("".join("ACGT"[byte % 4] for byte in raw))
         observed = [
-            approximate_energy_matrix(panel, temperature=37, max_branches=count,
+            approximate_energy_matrix(panel, backend=backend, temperature=37, max_branches=count,
                                       intra_gap=16, inter_gap=16, opposite_gap=2)[0, 1]
             for count in (1, 2, 3, 11)
         ]
@@ -61,47 +78,49 @@ def check_multiple_branches():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    backend = parser.parse_args().backend
     panel = test_panel()
+    for invalid in ("metal", "unknown"):
+        with np.testing.assert_raises(ValueError):
+            ApproximateEnergyCalculator(backend=invalid)
+        with np.testing.assert_raises(ValueError):
+            approximate_energy_matrix(panel, backend=invalid)
     with np.testing.assert_raises(ValueError):
-        ApproximateEnergyCalculator(temperature=64.5)
+        ApproximateEnergyCalculator(backend=backend, temperature=64.5)
     for temperature, expected in EXPECTED.items():
-        calculator = ApproximateEnergyCalculator(temperature=temperature)
-        result = calculator.matrix(panel)
-        assert result.shape == (20, 20) and result.dtype == np.float32
-        actual = sha256(result.astype("<f4", copy=False).tobytes()).hexdigest()
-        if actual != expected:
-            raise AssertionError(f"{temperature} C: expected {expected}, got {actual}")
+        calculator, result = check_reference(panel, expected, backend, temperature=temperature)
 
         # Reordering and duplicate strands must preserve both orientations of each pair.
         indices = [13, 6, 12, 5, 6, 0]
         subset = [panel[i] for i in indices]
         reference = result[np.ix_(indices, indices)].copy()
         np.testing.assert_array_equal(calculator.matrix(subset), reference)
-        np.testing.assert_array_equal(approximate_energy_matrix(subset, temperature=temperature), reference)
+        np.testing.assert_array_equal(
+            approximate_energy_matrix(subset, backend=backend, temperature=temperature), reference)
         np.testing.assert_array_equal(result[np.ix_(indices, indices)], reference)
         assert calculator.matrix([]).shape == (0, 0)
         for invalid in ("", "N", "C" * 61):
             with np.testing.assert_raises(ValueError):
                 calculator.matrix([invalid])
-        print(f"{temperature} C: 400 ordered energies match the research CUDA result bit for bit.")
+        print(f"{backend.upper()} {temperature} C: 400 ordered energies match the research CUDA result bit for bit.")
 
     for (temperature, intra, inter, branches, opposite), expected in CONFIGURED.items():
         options = dict(temperature=temperature, intra_gap=intra, inter_gap=inter,
                        max_branches=branches, opposite_gap=opposite)
-        calculator = ApproximateEnergyCalculator(**options)
-        result = calculator.matrix(panel)
-        assert sha256(result.astype("<f4", copy=False).tobytes()).hexdigest() == expected, options
+        _, result = check_reference(panel, expected, backend, **options)
         indices = [5, 6, 0, 5]
         subset = [panel[i] for i in indices]
-        np.testing.assert_array_equal(approximate_energy_matrix(subset, **options),
+        np.testing.assert_array_equal(approximate_energy_matrix(subset, backend=backend, **options),
                                       result[np.ix_(indices, indices)])
     print(f"{len(CONFIGURED)} configurable searches match the reference CUDA kernels.")
-    check_multiple_branches()
+    check_multiple_branches(backend)
 
     for options in (dict(max_branches=-1), dict(max_branches=12), dict(intra_gap=31),
                     dict(inter_gap=-1), dict(opposite_gap=1), dict(max_branches=1, opposite_gap=31)):
         with np.testing.assert_raises(ValueError):
-            ApproximateEnergyCalculator(**options)
+            ApproximateEnergyCalculator(backend=backend, **options)
 
 
 if __name__ == "__main__":

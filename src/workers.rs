@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -9,7 +9,7 @@ static LAST_POOL: Mutex<Option<Arc<ThreadPool>>> = Mutex::new(None);
 
 pub(crate) struct Workers {
     limit: usize,
-    pool: Option<Arc<ThreadPool>>,
+    pool: OnceLock<Arc<ThreadPool>>,
 }
 
 impl Workers {
@@ -18,15 +18,18 @@ impl Workers {
             .map(usize::from)
             .unwrap_or(1);
         let limit = cpus.min(if threads == 0 { 8 } else { threads });
-        Self { limit, pool: None }
+        Self {
+            limit,
+            pool: OnceLock::new(),
+        }
     }
 
     /// Small batches run on the caller; other batches reuse a fixed-size pool.
-    pub(crate) fn pool_for(&mut self, jobs: usize) -> Result<Option<&ThreadPool>, MatrixError> {
+    pub(crate) fn pool_for(&self, jobs: usize) -> Result<Option<&ThreadPool>, MatrixError> {
         if jobs < 2 || self.limit == 1 {
             return Ok(None);
         }
-        if self.pool.is_none() {
+        if self.pool.get().is_none() {
             let mut shared = LAST_POOL
                 .lock()
                 .map_err(|_| MatrixError::Runtime("Worker pool lock poisoned".into()))?;
@@ -42,8 +45,8 @@ impl Workers {
                     pool
                 }
             };
-            self.pool = Some(pool);
+            self.pool.get_or_init(|| pool);
         }
-        Ok(self.pool.as_deref())
+        Ok(self.pool.get().map(Arc::as_ref))
     }
 }

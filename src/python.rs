@@ -65,7 +65,9 @@ fn into_numpy_matrix(py: Python<'_>, matrix: EnergyMatrix) -> PyResult<Bound<'_,
     Ok(array.into_pyarray(py))
 }
 
-/// Approximate CUDA folding for DNA panels using Mathews 2004 and min_loop_size=0.
+/// Approximate DNA folding on CPU or CUDA using Mathews 2004 and min_loop_size=0.
+/// Set backend="cpu" for CPU execution. The default backend is "cuda".
+/// The threads setting controls CPU workers only. Zero selects up to eight logical CPUs.
 /// The supported temperatures are 37, 60 and 65 °C.
 /// max_branches bounds the number of disjoint side stems on one arm of each
 /// transition between successive interstrand contacts (default 0, maximum 11).
@@ -79,7 +81,8 @@ struct ApproximateEnergyCalculator {
 #[pymethods]
 impl ApproximateEnergyCalculator {
     #[new]
-    #[pyo3(signature = (*, temperature=37.0, max_branches=0, intra_gap=6, inter_gap=6, opposite_gap=0))]
+    #[pyo3(signature = (*, temperature=37.0, max_branches=0, intra_gap=6, inter_gap=6, opposite_gap=0, threads=0, backend="cuda"))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         temperature: f64,
@@ -87,6 +90,8 @@ impl ApproximateEnergyCalculator {
         intra_gap: i64,
         inter_gap: i64,
         opposite_gap: i64,
+        threads: u16,
+        backend: &str,
     ) -> PyResult<Self> {
         fn nonnegative(value: i64, name: &str) -> PyResult<usize> {
             usize::try_from(value)
@@ -98,8 +103,10 @@ impl ApproximateEnergyCalculator {
             inter_gap: nonnegative(inter_gap, "inter_gap")?,
             opposite_gap: nonnegative(opposite_gap, "opposite_gap")?,
         };
-        let inner =
-            py.detach(|| ApproximateMatrixCalculator::with_options(temperature, options))?;
+        let backend = backend.parse()?;
+        let inner = py.detach(|| {
+            ApproximateMatrixCalculator::with_backend(temperature, options, threads.into(), backend)
+        })?;
         Ok(Self { inner })
     }
 
@@ -116,13 +123,16 @@ impl ApproximateEnergyCalculator {
     }
 }
 
-/// Compute the approximate, ordered MFE matrix for a panel of DNA strands on CUDA.
+/// Compute the approximate, ordered MFE matrix for a panel of DNA strands.
+/// Choose backend="cpu" or backend="cuda" (default). Only CPU uses threads.
+/// With threads=0 the CPU backend uses up to eight available logical CPUs.
 /// Use 1–60 uppercase A/C/G/T bases per strand and a temperature of 37, 60 or 65 °C.
 /// Returns a square float32 array in kcal/mol. Reuse ApproximateEnergyCalculator
-/// to share CUDA initialization across calls at the same temperature.
+/// to share initialization across calls at the same temperature.
 /// The branch and gap settings have the same meaning as on ApproximateEnergyCalculator.
 #[pyfunction]
-#[pyo3(signature = (panel, *, temperature=37.0, max_branches=0, intra_gap=6, inter_gap=6, opposite_gap=0))]
+#[pyo3(signature = (panel, *, temperature=37.0, max_branches=0, intra_gap=6, inter_gap=6, opposite_gap=0, threads=0, backend="cuda"))]
+#[allow(clippy::too_many_arguments)]
 fn approximate_energy_matrix<'py>(
     py: Python<'py>,
     panel: Vec<String>,
@@ -131,6 +141,8 @@ fn approximate_energy_matrix<'py>(
     intra_gap: i64,
     inter_gap: i64,
     opposite_gap: i64,
+    threads: u16,
+    backend: &str,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
     ApproximateEnergyCalculator::new(
         py,
@@ -139,6 +151,8 @@ fn approximate_energy_matrix<'py>(
         intra_gap,
         inter_gap,
         opposite_gap,
+        threads,
+        backend,
     )?
     .matrix(py, panel)
 }

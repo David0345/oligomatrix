@@ -5,14 +5,14 @@ use crate::params::Params;
 
 const INF: i32 = 10_000_000;
 const MAX_INTERIOR: usize = 30;
-const PAIR: [[u8; 5]; 5] = [
+pub(crate) const PAIR: [[u8; 5]; 5] = [
     [0, 0, 0, 0, 0],
     [0, 0, 0, 0, 5],
     [0, 0, 0, 1, 0],
     [0, 0, 2, 0, 3],
     [0, 6, 0, 4, 0],
 ];
-const REVERSE: [u8; 7] = [0, 2, 1, 4, 3, 6, 5];
+pub(crate) const REVERSE: [u8; 7] = [0, 2, 1, 4, 3, 6, 5];
 
 #[derive(Clone, Copy)]
 struct Stem {
