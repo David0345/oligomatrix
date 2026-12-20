@@ -2,7 +2,8 @@
 //! All positions are zero-based. Each strand keeps its actual length, so no
 //! padding positions participate in transitions or in the final minimum.
 
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
@@ -18,10 +19,57 @@ const INF: i32 = 1_000_000;
 type Table = [[i32; MAX_LEN]; MAX_LEN];
 type Tail = [i32; MAX_LEN + 1];
 
+// Bound both the profile storage and the square table of ordered pairs. Rows
+// are allocated only for strands seen by this calculator.
+const CACHE_LIMIT: usize = 512;
+
+struct CachedStrand {
+    id: usize,
+    profile: OnceLock<Profile>,
+    row: [OnceLock<f32>; CACHE_LIMIT],
+}
+
+#[derive(Default)]
+struct Cache {
+    strands: HashMap<String, Arc<CachedStrand>>,
+}
+
+impl Cache {
+    // Take all row references from the same generation. An in-flight call keeps
+    // its rows alive even if a concurrent call clears the cache and reuses IDs.
+    fn index(&mut self, panel: &[String]) -> Vec<Arc<CachedStrand>> {
+        if self.strands.len() + panel.len() > CACHE_LIMIT {
+            let new: HashSet<_> = panel
+                .iter()
+                .filter(|s| !self.strands.contains_key(*s))
+                .collect();
+            if self.strands.len() + new.len() > CACHE_LIMIT {
+                self.strands.clear();
+            }
+        }
+        panel
+            .iter()
+            .map(|s| {
+                if let Some(entry) = self.strands.get(s) {
+                    return Arc::clone(entry);
+                }
+                let entry = Arc::new(CachedStrand {
+                    id: self.strands.len(),
+                    profile: OnceLock::new(),
+                    row: [const { OnceLock::new() }; CACHE_LIMIT],
+                });
+                self.strands.insert(s.clone(), Arc::clone(&entry));
+                entry
+            })
+            .collect()
+    }
+}
+
 pub(crate) struct CpuApproximate {
     params: Arc<Params>,
     options: ApproximateOptions,
     workers: Workers,
+    cache: Mutex<Cache>,
 }
 
 impl CpuApproximate {
@@ -30,6 +78,23 @@ impl CpuApproximate {
             params,
             options,
             workers: Workers::new(threads),
+            cache: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn clear_cache(&self) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .strands
+            .clear();
+    }
+
+    fn energy(&self, a: &Profile, b: &Profile) -> f32 {
+        if self.options.max_branches == 0 {
+            pair_energy::<false>(a, b, &self.params, self.options)
+        } else {
+            pair_energy::<true>(a, b, &self.params, self.options)
         }
     }
 
@@ -50,29 +115,77 @@ impl CpuApproximate {
         values
             .try_reserve_exact(cells)
             .map_err(|error| MatrixError::Allocation(error.to_string()))?;
-        let profile = |s: &String| Profile::new(s, &self.params, self.options);
-        let pair = |profiles: &[Profile], job: usize| {
-            let a = &profiles[job / n];
-            let b = &profiles[job % n];
-            if self.options.max_branches == 0 {
-                pair_energy::<false>(a, b, &self.params, self.options)
-            } else {
-                pair_energy::<true>(a, b, &self.params, self.options)
+        if n <= CACHE_LIMIT {
+            self.fold_cached(panel, &mut values)?;
+        } else {
+            self.fold_dense(panel, &mut values)?;
+        }
+        Ok(values)
+    }
+
+    fn fold_cached(&self, panel: &[String], values: &mut Vec<f32>) -> Result<(), MatrixError> {
+        let n = panel.len();
+        let entries = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .index(panel);
+        // Do not hold the index lock during computation. Duplicate inputs
+        // and concurrent calls share the same per-profile and per-cell lock.
+        let mut missing = Vec::new();
+        for a in &entries {
+            for b in &entries {
+                if let Some(&value) = a.row[b.id].get() {
+                    values.push(value);
+                } else {
+                    missing.push(values.len());
+                    values.push(0.0);
+                }
             }
+        }
+        let profile = |i: usize| {
+            entries[i]
+                .profile
+                .get_or_init(|| Profile::new(&panel[i], &self.params, self.options))
         };
+        let compute = |&job: &usize| {
+            let (i, j) = (job / n, job % n);
+            *entries[i].row[entries[j].id].get_or_init(|| self.energy(profile(i), profile(j)))
+        };
+        if let Some(pool) = self.workers.pool_for(missing.len())? {
+            let scores: Vec<_> = pool.install(|| missing.par_iter().map(compute).collect());
+            for (i, score) in missing.into_iter().zip(scores) {
+                values[i] = score;
+            }
+        } else {
+            for i in missing {
+                values[i] = compute(&i);
+            }
+        }
+        Ok(())
+    }
+
+    fn fold_dense(&self, panel: &[String], values: &mut Vec<f32>) -> Result<(), MatrixError> {
+        let n = panel.len();
+        let cells = n * n;
+        // Oversized panels retain the original dense path without evicting
+        // smaller panels or allocating a second quadratic table.
+        let profile = |s: &String| Profile::new(s, &self.params, self.options);
+        let pair =
+            |profiles: &[Profile], job: usize| self.energy(&profiles[job / n], &profiles[job % n]);
         if let Some(pool) = self.workers.pool_for(cells)? {
             pool.install(|| {
                 let profiles: Vec<_> = panel.par_iter().map(profile).collect();
                 (0..cells)
                     .into_par_iter()
                     .map(|job| pair(&profiles, job))
-                    .collect_into_vec(&mut values);
+                    .collect_into_vec(values);
             });
         } else {
             let profiles: Vec<_> = panel.iter().map(profile).collect();
             values.extend((0..cells).map(|job| pair(&profiles, job)));
         }
-        Ok(values)
+        Ok(())
     }
 }
 
@@ -335,10 +448,101 @@ fn pair_energy<const BRANCHES: bool>(
 
 #[cfg(test)]
 mod tests {
+    use super::{Arc, CACHE_LIMIT, CpuApproximate, Params};
     use crate::{ApproximateMatrixCalculator, ApproximateOptions, Backend, MatrixError};
 
     fn cpu(options: ApproximateOptions, threads: usize) -> ApproximateMatrixCalculator {
         ApproximateMatrixCalculator::with_backend(37.0, options, threads, Backend::Cpu).unwrap()
+    }
+
+    fn calculator(threads: usize) -> CpuApproximate {
+        let params = Params::shared(crate::Model::Mathews2004, 65.0).unwrap();
+        CpuApproximate::new(params, ApproximateOptions::default(), threads)
+    }
+
+    #[test]
+    fn cache_reuses_profiles_and_only_fills_missing_ordered_pairs() {
+        for threads in [1, 4] {
+            let calc = calculator(threads);
+            let panel = ["GAT".into(), "ATCG".into(), "A".into(), "GAT".into()];
+            let original = calc.fold(&panel).unwrap();
+            let filled = || {
+                let cache = calc.cache.lock().unwrap();
+                cache
+                    .strands
+                    .values()
+                    .flat_map(|s| &s.row)
+                    .filter(|v| v.get().is_some())
+                    .count()
+            };
+            assert_eq!(filled(), 9);
+            let first = Arc::clone(&calc.cache.lock().unwrap().strands["GAT"]);
+            assert!(first.profile.get().is_some());
+
+            let changed = ["ATCG".into(), "GAT".into(), "CC".into(), "CC".into()];
+            let mut expected = Vec::new();
+            calc.fold_dense(&changed, &mut expected).unwrap();
+            assert_eq!(calc.fold(&changed).unwrap(), expected);
+            assert_eq!(filled(), 9 + 5);
+            assert_eq!(calc.fold(&panel).unwrap(), original);
+            assert_eq!(filled(), 14);
+            assert!(Arc::ptr_eq(
+                &first,
+                &calc.cache.lock().unwrap().strands["GAT"]
+            ));
+            assert!(calc.fold(&["N".into()]).is_err());
+            assert_eq!(filled(), 14);
+            calc.clear_cache();
+            assert!(calc.cache.lock().unwrap().strands.is_empty());
+            assert_eq!(calc.fold(&panel).unwrap(), original);
+            assert!(!Arc::ptr_eq(
+                &first,
+                &calc.cache.lock().unwrap().strands["GAT"]
+            ));
+        }
+    }
+
+    #[test]
+    fn cache_rollover_and_large_panels_do_not_alias_rows() {
+        let calc = calculator(4);
+        let keys: Vec<String> = (0..CACHE_LIMIT)
+            .map(|i| format!("{i:09b}").replace('0', "A").replace('1', "C"))
+            .collect();
+        let original = calc.cache.lock().unwrap().index(&keys);
+        let repeated = vec![keys[0].clone(); 3];
+        calc.fold(&repeated).unwrap();
+        let oversized = vec!["A".to_owned(); CACHE_LIMIT + 1];
+        let result = calc.fold(&oversized).unwrap();
+        assert_eq!(result.len(), oversized.len().pow(2));
+        assert!(result.iter().all(|&v| v == 0.0));
+        assert!(Arc::ptr_eq(
+            &original[0],
+            &calc.cache.lock().unwrap().strands[&keys[0]]
+        ));
+        let fresh = ["T".to_owned(), keys[0].clone()];
+        let mut expected = Vec::new();
+        calc.fold_dense(&fresh, &mut expected).unwrap();
+        assert_eq!(calc.fold(&fresh).unwrap(), expected);
+        let cache = calc.cache.lock().unwrap();
+        assert_eq!(cache.strands.len(), 2);
+        assert!(!Arc::ptr_eq(&original[0], &cache.strands[&keys[0]]));
+    }
+
+    #[test]
+    fn concurrent_reads_and_clears_preserve_results() {
+        let calc = cpu(ApproximateOptions::default(), 4);
+        let panel = ["GAT".into(), "ATCG".into(), "CC".into(), "A".into()];
+        let expected = calc.matrix(&panel).unwrap().into_values();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..10 {
+                        calc.clear_cache();
+                        assert_eq!(calc.matrix(&panel).unwrap().as_slice(), expected);
+                    }
+                });
+            }
+        });
     }
 
     #[test]
@@ -373,7 +577,7 @@ mod tests {
             assert_eq!(serial.shape(), (4, 4));
             assert_eq!(serial.as_slice(), parallel.as_slice());
             assert_eq!(&serial.as_slice()[..4], &serial.as_slice()[12..]);
-            for row in serial.as_slice().chunks_exact(4) {
+            for row in serial.as_slice().as_chunks::<4>().0 {
                 assert_eq!(row[0], row[3]);
             }
         }

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "Parallel minimum-free-energy matrices for pairs of nucleotide fragments"
 readme = "README.md"
-include = ["/src/**", "/data/*.par", "/Cargo.lock", "/pyproject.toml", "/README.md", "/NOTICE-ViennaRNA.txt", "/scripts/*.py"]
+include = ["/src/**", "/data/*.par", "/Cargo.lock", "/pyproject.toml", "/README.md", "/NOTICE-ViennaRNA.txt", "/scripts/*.py", "/examples/benchmark_cpu.rs"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]

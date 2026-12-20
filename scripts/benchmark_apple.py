@@ -7,9 +7,6 @@ from random import Random
 from time import perf_counter
 
 import numpy as np
-import RNA
-from oligomatrix import EnergyCalculator
-from check_matrix import model_details, reference
 
 
 # All 400,000 values computed with the Python bindings for ViennaRNA 2.8.0.
@@ -38,6 +35,8 @@ def inputs():
 
 
 def vienna(group):
+    from check_matrix import model_details, reference
+
     return reference(group, group, model_details("mathews2004", 65.0), dtype=np.float32)
 
 
@@ -46,6 +45,8 @@ def digest(matrices):
 
 
 def timed(groups, backend, sequential=False):
+    from oligomatrix import EnergyCalculator
+
     start = perf_counter()
     calc = EnergyCalculator(model="mathews2004", temperature=65, threads=8, backend=backend)
     if sequential:
@@ -59,6 +60,8 @@ def timed(groups, backend, sequential=False):
 
 
 def main():
+    import RNA
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", choices=("metal", "cuda"), default="metal")
     parser.add_argument("--sequential", action="store_true", help="use 1,000 separate matrix calls")

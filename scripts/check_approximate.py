@@ -57,6 +57,30 @@ def check_reference(panel, expected, backend, **options):
     return calculator, result
 
 
+def check_cpu_cache(panel, verified):
+    calc = ApproximateEnergyCalculator(backend="cpu", temperature=37, threads=4)
+    other = ApproximateEnergyCalculator(backend="cpu", temperature=65, threads=1)
+    # Mix previously computed pairs with new rows, columns and duplicate inputs.
+    initial = calc.matrix(panel[:7])
+    np.testing.assert_array_equal(initial, verified[37][:7, :7])
+    initial.fill(np.nan)
+    indices = [13, 6, 12, 5, 6, 0]
+    subset = [panel[i] for i in indices]
+    expected = verified[37][np.ix_(indices, indices)]
+    result = calc.matrix(subset)
+    np.testing.assert_array_equal(result, expected)
+    result.fill(np.nan)
+
+    # Interleave two live calculators, then clear and repopulate just one.
+    np.testing.assert_array_equal(other.matrix(panel), verified[65])
+    cached = calc.matrix(subset)
+    np.testing.assert_array_equal(cached, expected)
+    calc.clear_cache()
+    np.testing.assert_array_equal(calc.matrix(panel), verified[37])
+    np.testing.assert_array_equal(cached, expected)
+    np.testing.assert_array_equal(other.matrix(subset), verified[65][np.ix_(indices, indices)])
+
+
 def check_multiple_branches(backend):
     # Two reproducible random pairs for which additional side stems change
     # the optimum. The last column also agrees with the exact reference.
@@ -89,8 +113,11 @@ def main():
             approximate_energy_matrix(panel, backend=invalid)
     with np.testing.assert_raises(ValueError):
         ApproximateEnergyCalculator(backend=backend, temperature=64.5)
+    verified = {}
     for temperature, expected in EXPECTED.items():
         calculator, result = check_reference(panel, expected, backend, temperature=temperature)
+        if backend == "cpu":
+            verified[temperature] = result.copy()
 
         # Reordering and duplicate strands must preserve both orientations of each pair.
         indices = [13, 6, 12, 5, 6, 0]
@@ -105,6 +132,9 @@ def main():
             with np.testing.assert_raises(ValueError):
                 calculator.matrix([invalid])
         print(f"{backend.upper()} {temperature} C: 400 ordered energies match the research CUDA result bit for bit.")
+
+    if backend == "cpu":
+        check_cpu_cache(panel, verified)
 
     for (temperature, intra, inter, branches, opposite), expected in CONFIGURED.items():
         options = dict(temperature=temperature, intra_gap=intra, inter_gap=inter,

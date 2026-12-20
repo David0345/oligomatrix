@@ -88,6 +88,22 @@ matrix = calc.matrix(oligos)  # shape (3, 3), numpy.float32, kcal/mol
 matrix = approximate_energy_matrix(oligos, temperature=65.0, backend="cpu")
 ```
 
+The CPU calculator automatically caches strand profiles and ordered pair energies.
+Reuse the same calculator across calls, even if the panel order or size changes.
+Repeated and reordered entries reuse their previous results. Each call returns an
+independent array. The one-shot function creates a fresh calculator on every call.
+
+```python
+reordered = calc.matrix(oligos[::-1])  # all pairs are already cached
+calc.clear_cache()                     # optional, releases cached profiles and pairs
+```
+
+Each CPU calculator retains up to 512 distinct strands. If adding a panel would
+exceed that limit, the calculator starts a fresh cache with the current panel.
+Panels with more than 512 entries bypass the cache and leave it intact.
+Rust exposes the same behavior through `ApproximateMatrixCalculator::matrix` and
+`clear_cache()`. CUDA does not cache pairs and ignores `clear_cache()`.
+
 `threads` controls CPU execution only. The default `threads=0` uses up to eight available logical CPUs. Set `threads=1` for serial execution.
 
 Both entry points accept the same optional search limits. This example enables one side stem per transition at 37 °C.
@@ -124,6 +140,20 @@ let calculator = ApproximateMatrixCalculator::with_backend(37.0, options, 4, Bac
 Across 10,000 panels at the three supported temperatures, all four million float32 energies from the default native CUDA implementation matched the corresponding research results bit for bit. On the 3,334 panels tested at 65 °C, its mean absolute error against the exact calculation was 0.117 kcal/mol and the 99th percentile of absolute error was 1.83 kcal/mol.
 
 To compare an installation with the recorded CUDA outputs at all three temperatures, run `python scripts/check_approximate.py --backend cpu` or `python scripts/check_approximate.py --backend cuda`. The verification script defaults to CPU.
+
+### CPU cache benchmark
+
+Run the following command from a checkout with Cargo and NumPy installed.
+It times the Rust calculators on 101 panels of 20 entries, changing one entry
+between calls. Each pass starts with an empty cache and includes the first panel.
+The warm timings measure repeated calls on an unchanged panel separately.
+
+```sh
+python scripts/benchmark_cpu.py --temperatures 65 --threads 8 --panels 101 --changed 1
+```
+
+Set `--changed 20` to use entirely new panels or `--changed 0` for identical panels.
+To reuse a previously built helper, pass `--binary target/release/examples/benchmark_cpu`.
 
 ## Exact CUDA benchmark against ViennaRNA
 

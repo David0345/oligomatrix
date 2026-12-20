@@ -162,9 +162,20 @@ impl ApproximateMatrixCalculator {
         Ok(Self { backend })
     }
 
+    /// Drop cached CPU profiles and ordered pairs. In-flight calls keep their
+    /// previous data. The CUDA backend does not cache pairs.
+    pub fn clear_cache(&self) {
+        if let ApproximateBackend::Cpu(cpu) = &self.backend {
+            cpu.clear_cache();
+        }
+    }
+
     /// Fold all ordered pairs in the supplied panel, including homodimers.
     /// Each strand must contain 1–60 uppercase A/C/G/T bases. A panel of N strands
     /// yields an N × N row-major matrix of energies in kcal/mol, in input order.
+    /// CPU calculators cache up to 512 distinct strands and their ordered pairs.
+    /// A panel that would exceed this limit starts a new cache. Panels with
+    /// more than 512 entries bypass the cache without changing it.
     pub fn matrix(&self, panel: &[String]) -> Result<EnergyMatrix, MatrixError> {
         let values = match &self.backend {
             ApproximateBackend::Cpu(cpu) => cpu.fold(panel)?,

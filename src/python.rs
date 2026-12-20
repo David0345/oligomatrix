@@ -67,6 +67,9 @@ fn into_numpy_matrix(py: Python<'_>, matrix: EnergyMatrix) -> PyResult<Bound<'_,
 
 /// Approximate DNA folding on CPU or CUDA using Mathews 2004 and min_loop_size=0.
 /// Set backend="cpu" for CPU execution. The default backend is "cuda".
+/// Reuse the same CPU calculator to cache profiles and ordered pairs. The
+/// cache resets when adding a panel would exceed 512 distinct strands.
+/// Panels larger than 512 entries bypass the cache.
 /// The threads setting controls CPU workers only. Zero selects up to eight logical CPUs.
 /// The supported temperatures are 37, 60 and 65 °C.
 /// max_branches bounds the number of disjoint side stems on one arm of each
@@ -110,6 +113,11 @@ impl ApproximateEnergyCalculator {
         Ok(Self { inner })
     }
 
+    /// Clear cached CPU profiles and pair energies. Has no effect on CUDA.
+    fn clear_cache(&self) {
+        self.inner.clear_cache();
+    }
+
     /// Return an independent N × N float32 MFE matrix in kcal/mol.
     /// Each strand in the panel must contain 1–60 uppercase A/C/G/T bases.
     /// The entry at [i, j] is the energy of the ordered pair (panel[i], panel[j]).
@@ -128,7 +136,7 @@ impl ApproximateEnergyCalculator {
 /// With threads=0 the CPU backend uses up to eight available logical CPUs.
 /// Use 1–60 uppercase A/C/G/T bases per strand and a temperature of 37, 60 or 65 °C.
 /// Returns a square float32 array in kcal/mol. Reuse ApproximateEnergyCalculator
-/// to share initialization across calls at the same temperature.
+/// to share initialization and, on CPU, cached pairs across calls.
 /// The branch and gap settings have the same meaning as on ApproximateEnergyCalculator.
 #[pyfunction]
 #[pyo3(signature = (panel, *, temperature=37.0, max_branches=0, intra_gap=6, inter_gap=6, opposite_gap=0, threads=0, backend="cuda"))]
