@@ -106,7 +106,9 @@ impl ApproximateEnergyCalculator {
             inter_gap: nonnegative(inter_gap, "inter_gap")?,
             opposite_gap: nonnegative(opposite_gap, "opposite_gap")?,
         };
-        let backend = backend.parse()?;
+        let backend = backend
+            .parse()
+            .map_err(|_| ApproximateMatrixCalculator::INVALID_BACKEND)?;
         let inner = py.detach(|| {
             ApproximateMatrixCalculator::with_backend(temperature, options, threads.into(), backend)
         })?;

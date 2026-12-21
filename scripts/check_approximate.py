@@ -107,9 +107,9 @@ def main():
     backend = parser.parse_args().backend
     panel = test_panel()
     for invalid in ("metal", "unknown"):
-        with np.testing.assert_raises(ValueError):
+        with np.testing.assert_raises_regex(ValueError, "requires backend='cpu' or 'cuda'"):
             ApproximateEnergyCalculator(backend=invalid)
-        with np.testing.assert_raises(ValueError):
+        with np.testing.assert_raises_regex(ValueError, "requires backend='cpu' or 'cuda'"):
             approximate_energy_matrix(panel, backend=invalid)
     with np.testing.assert_raises(ValueError):
         ApproximateEnergyCalculator(backend=backend, temperature=64.5)

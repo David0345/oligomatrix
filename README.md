@@ -4,23 +4,15 @@ oligomatrix computes pairwise minimum free energy (MFE) matrices for DNA and RNA
 
 Each entry gives an energy in kcal/mol for one row strand and one column strand. The default, exact calculation reproduces ViennaRNA 2.8.0’s `mfe_dimer()` for two linear strands written with A, C, G and T and with `min_loop_size=0`. The calculation considers both a bound structure and two independently folded strands. Use `model="mathews2004"` for DNA. The default is the Turner 2004 RNA model.
 
-## Install this fork
-
-For the approximate CPU backend, use the code in this fork. Building from source needs Rust 1.88 or later and CPython 3.10 or later.
-
-```sh
-python -m pip install "git+https://github.com/David0345/oligomatrix.git@main"
-```
-
-With a local checkout, run `python -m pip install .` in the repository root.
-
-## Upstream PyPI package
+## Install from PyPI
 
 ```sh
 python -m pip install oligomatrix
 ```
 
 The package requires CPython 3.10 or later and uses NumPy at runtime. Wheels are available for Linux x86-64, Windows x64 and macOS arm64. [Package on PyPI](https://pypi.org/project/oligomatrix/)
+
+To try the approximate CPU backend from this checkout, install Rust 1.88 or later and run `python -m pip install .` in the repository root.
 
 ## Compute an MFE matrix in Python
 
@@ -146,6 +138,9 @@ To compare an installation with the recorded CUDA outputs at all three temperatu
 Run the following command from a checkout with Cargo and NumPy installed.
 It times the Rust calculators on 101 panels of 20 entries, changing one entry
 between calls. Each pass starts with an empty cache and includes the first panel.
+Cache speedup compares clearing the approximate cache before every panel (including
+the reset time) with reusing it. The benchmark checks both results bit for bit.
+The exact-to-approximate timing ratio is reported separately.
 The warm timings measure repeated calls on an unchanged panel separately.
 
 ```sh

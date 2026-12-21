@@ -530,15 +530,27 @@ mod tests {
 
     #[test]
     fn concurrent_reads_and_clears_preserve_results() {
-        let calc = cpu(ApproximateOptions::default(), 4);
-        let panel = ["GAT".into(), "ATCG".into(), "CC".into(), "A".into()];
-        let expected = calc.matrix(&panel).unwrap().into_values();
+        let calc = calculator(4);
+        let panel = [
+            "GATACG".into(),
+            "TCGATG".into(),
+            "GCTAGATC".into(),
+            "A".into(),
+        ];
+        let barrier = std::sync::Barrier::new(panel.len());
         std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
+            for offset in 0..panel.len() {
+                // The same IDs can refer to different strands after a clear.
+                let mut ordered = panel.clone();
+                ordered.rotate_left(offset);
+                let mut expected = Vec::new();
+                calc.fold_dense(&ordered, &mut expected).unwrap();
+                let (calc, barrier) = (&calc, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
                     for _ in 0..10 {
                         calc.clear_cache();
-                        assert_eq!(calc.matrix(&panel).unwrap().as_slice(), expected);
+                        assert_eq!(calc.fold(&ordered).unwrap(), expected);
                     }
                 });
             }

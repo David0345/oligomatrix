@@ -121,6 +121,9 @@ pub struct ApproximateMatrixCalculator {
 }
 
 impl ApproximateMatrixCalculator {
+    pub(crate) const INVALID_BACKEND: MatrixError =
+        MatrixError::InvalidInput("Approximate folding requires backend='cpu' or 'cuda'");
+
     /// Create a CUDA calculator at one of the reference temperatures (37, 60 or 65 °C).
     /// The recurrence uses min_loop_size=0 and allows up to six unpaired bases
     /// between successive inter-strand contacts, summed across both strands.
@@ -153,11 +156,7 @@ impl ApproximateMatrixCalculator {
         let backend = match backend {
             Backend::Cpu => ApproximateBackend::Cpu(CpuApproximate::new(params, options, threads)),
             Backend::Cuda => ApproximateBackend::Cuda(ApproximateFold::new(&params, options)?),
-            Backend::Metal => {
-                return Err(MatrixError::InvalidInput(
-                    "Approximate folding requires backend='cpu' or 'cuda'",
-                ));
-            }
+            Backend::Metal => return Err(Self::INVALID_BACKEND),
         };
         Ok(Self { backend })
     }
